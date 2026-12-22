@@ -110,6 +110,14 @@ def signal_score(closes):
     # scale: 0.3% EMA gap or 0.6% hourly move is a strong intraday signal
     score = 0.45 * math.tanh(trend / 0.003) + 0.35 * math.tanh(mom_1h / 0.006) \
         + 0.20 * math.tanh(mom_3h / 0.010)
+    # Volatility dampening: gamma=10 penalises variance quadratically, so
+    # a signal printed in a wild tape is worth less than the same signal
+    # in a calm tape. Realised 5-minute vol above ~0.12% (equities run
+    # calmer than crypto) scales the score down toward a 0.4 floor.
+    rets = [closes[i] / closes[i - 1] - 1.0 for i in range(len(closes) - 24, len(closes))]
+    vol = math.sqrt(sum(r * r for r in rets) / len(rets)) if rets else 0.0
+    if vol > 0.0012:
+        score *= max(0.4, 0.0012 / vol)
     return score, closes[-1]
 
 
