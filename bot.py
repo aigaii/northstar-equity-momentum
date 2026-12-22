@@ -94,12 +94,22 @@ def snapshot_equity(st, equity, positions):
     book before the deadline split is measured.
     """
     path = STATE_FILE + ".snapshots.jsonl"
+    peak = st.get("peak", equity) or equity
+    now = datetime.now(timezone.utc)
     row = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": now.isoformat(),
         "equity": round(equity, 2),
         "profit": round(equity - 100000.0, 2),
-        "peak": round(st.get("peak", equity), 2),
+        "profit_pct": round((equity - 100000.0) / 1000.0, 4),
+        "peak": round(peak, 2),
+        "drawdown_pct": round(max(0.0, (peak - equity) / peak * 100.0), 4) if peak else 0.0,
         "orders": st.get("orders", 0),
+        "open_positions": len(positions),
+        # Whether the regular session was open at snapshot time: an
+        # equity move stamped outside the session is a stale mark,
+        # and the audit series should say so instead of implying a
+        # tradeable price existed.
+        "session_open": stock_session_open(now),
         "positions": {s: p.get("qty") for s, p in positions.items()},
     }
     try:
@@ -306,6 +316,11 @@ def tick(st):
         log("SIGNAL", json.dumps({
             "symbol": symbol, "score": round(score, 4),
             "price": round(price, 4), "target_w": round(weight, 4),
+            # Attribute each decision to the running commit and the
+            # exposure ceiling in force, so a mid-race restart does
+            # not blur which code produced which target weight.
+            "commit8": COMMIT8, "gross_cap": round(gross_cap, 4),
+            "profit": round(profit, 2),
         }, sort_keys=True))
 
     total_target = sum(w for w, _, _ in targets.values())
