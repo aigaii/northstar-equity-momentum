@@ -179,11 +179,17 @@ def place_order(st, symbol, side, notional=None, qty=None):
 def flatten(st, positions, reason):
     for symbol, pos in positions.items():
         qty = float(pos.get("qty", 0))
-        if qty > 0:
-            log("FLATTEN", reason, symbol, qty)
-            place_order(st, symbol, "sell", qty=qty)
-        elif qty < 0:
-            place_order(st, symbol, "buy", qty=abs(qty))
+        mark = float(pos["mark_price"]) if pos.get("mark_price") else 0.0
+        # chunked like entries: one market order only fills sampled depth
+        remaining = abs(qty)
+        for _ in range(40):
+            if remaining <= 0:
+                break
+            chunk = remaining if not mark else min(remaining, 500.0 / mark)
+            log("FLATTEN", reason, symbol, chunk)
+            place_order(st, symbol, "sell" if qty > 0 else "buy", qty=chunk)
+            remaining -= chunk
+            time.sleep(2)
 
 
 def stock_session_open(now):
@@ -276,12 +282,28 @@ def tick(st):
         step = max(-0.035 * equity, min(0.035 * equity, delta))
         if abs(step) < 2500 and abs(delta) < 4000:
             continue
+        # Chunked execution: the venue fills a market order only against
+        # the depth sampled in its short window and cancels the rest, so
+        # one large order mostly evaporates. Split into ~$500 chunks.
         if step > 0:
-            place_order(st, symbol, "buy", notional=step)
+            remaining = step
+            for _ in range(8):
+                if remaining < 200:
+                    break
+                chunk = min(500.0, remaining)
+                place_order(st, symbol, "buy", notional=chunk)
+                remaining -= chunk
+                time.sleep(2)
         elif step < 0 and cur_qty > 0:
             sell_qty = min(cur_qty, abs(step) / mark)
-            if sell_qty * mark >= 1000:
-                place_order(st, symbol, "sell", qty=sell_qty)
+            remaining = sell_qty
+            for _ in range(8):
+                if remaining * mark < 200:
+                    break
+                chunk_qty = min(remaining, 500.0 / mark)
+                place_order(st, symbol, "sell", qty=chunk_qty)
+                remaining -= chunk_qty
+                time.sleep(2)
     save_state(st)
     return "ok"
 
