@@ -53,9 +53,21 @@ def http_json(url, method="GET", body=None, auth=False):
         headers["Content-Type"] = "application/json"
     if auth:
         headers["Authorization"] = f"Bearer {KEY}"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode())
+    # Retry transient disconnects; order retries reuse the same
+    # client_order_id in the body, so the venue replays rather than
+    # duplicating the order.
+    last = None
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())
+        except Exception as exc:
+            last = exc
+            if hasattr(exc, "code"):  # HTTP error: a real answer, no retry
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise last
 
 
 def load_state():
