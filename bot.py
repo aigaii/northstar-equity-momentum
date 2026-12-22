@@ -139,6 +139,26 @@ def place_order(st, symbol, side, notional=None, qty=None):
     save_state(st)  # persist seq before sending: never reuse an id
     try:
         resp = http_json(f"{API}/v1/orders", "POST", body, auth=True)
+    except Exception as exc:
+        # Venue volume cap: one order may be at most 10% of the last
+        # minute's traded volume. Retry once at 90% of the stated cap.
+        detail = ""
+        if hasattr(exc, "read"):
+            try:
+                detail = exc.read().decode()
+            except Exception:
+                pass
+        if "volume_cap" in detail:
+            try:
+                cap = float(json.loads(detail)["details"]["max_qty"])
+            except Exception:
+                cap = 0.0
+            if cap > 0:
+                log("volume cap", symbol, "retry qty", cap * 0.9)
+                return place_order(st, symbol, side, qty=cap * 0.9)
+        log("ORDER-ERROR", cid, side, symbol, exc, detail[:300])
+        return None
+    try:
         order = resp.get("order", {})
         st["orders"] += 1
         log("ORDER", cid, side, symbol, body.get("notional") or body.get("qty"),
@@ -251,8 +271,9 @@ def tick(st):
         cur_value = cur_qty * mark
         target_value = weight * equity
         delta = target_value - cur_value
-        # tranche cap: at most 6% of equity per symbol per tick
-        step = max(-0.06 * equity, min(0.06 * equity, delta))
+        # tranche cap: at most 3.5% of equity per symbol per tick
+        # (also keeps single orders under the venue volume cap)
+        step = max(-0.035 * equity, min(0.035 * equity, delta))
         if abs(step) < 2500 and abs(delta) < 4000:
             continue
         if step > 0:
